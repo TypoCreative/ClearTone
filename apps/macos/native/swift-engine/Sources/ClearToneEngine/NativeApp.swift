@@ -349,26 +349,64 @@ private struct RoutingArrow: View {
     }
 }
 
+private struct MetricsButton: View {
+    @State private var isPresented = false
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            Label("Live Metrics", systemImage: "chart.bar.fill")
+        }
+        .fixedSize()
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Live Metrics").font(.headline)
+                    Spacer()
+                    Button {
+                        isPresented = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close metrics")
+                    .keyboardShortcut(.cancelAction)
+                }
+                MetricsView(compact: false)
+                Text("Audio updates every second while processing. CPU and memory update every 10 seconds.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16)
+            .frame(width: 340)
+        }
+    }
+}
+
 private struct MetricsView: View {
     @EnvironmentObject private var model: ClearToneAppModel
     let compact: Bool
 
     private var columns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 9), count: 2)
+        Array(repeating: GridItem(.flexible(), spacing: 8), count: compact ? 3 : 2)
     }
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 9) {
-            MetricTile(title: "Input", value: rms(model.snapshot.metrics.inputRms), icon: "arrow.down.waveform")
-            MetricTile(title: "Output", value: rms(model.snapshot.metrics.outputRms), icon: "arrow.up.waveform")
+        let audio = model.snapshot.liveAudioMetrics
+        LazyVGrid(columns: columns, spacing: 8) {
+            MetricTile(title: "Input", value: audio.map { rms($0.inputRms) }, icon: "arrow.down.circle")
+            MetricTile(title: "Output", value: audio.map { rms($0.outputRms) }, icon: "arrow.up.circle")
             MetricTile(
                 title: "Reduction",
-                value: "\(Int(model.snapshot.metrics.noiseReductionPercent.rounded()))%",
+                value: audio.map { String(format: "%.0f%%", $0.noiseReductionPercent) },
                 icon: "waveform.badge.minus"
             )
             MetricTile(
                 title: "Latency",
-                value: String(format: "%.1f ms", model.snapshot.metrics.estimatedLatencyMs),
+                value: audio.map { String(format: "%.1f ms", $0.estimatedLatencyMs) },
                 icon: "timer"
             )
             MetricTile(
@@ -381,8 +419,6 @@ private struct MetricsView: View {
                 value: String(format: "%.0f MB", model.performance.memoryMB),
                 icon: "memorychip"
             )
-            MetricTile(title: "GPU", value: "System", icon: "display")
-            MetricTile(title: "Processes", value: "1", icon: "square.stack.3d.up")
         }
         .font(compact ? .caption2 : .caption)
     }
@@ -394,11 +430,11 @@ private struct MetricsView: View {
 
 private struct MetricTile: View {
     let title: String
-    let value: String
+    let value: String?
     let icon: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: icon)
                     .foregroundStyle(ClearToneStyle.accent)
@@ -408,14 +444,15 @@ private struct MetricTile: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            Text(value)
+            Text(value ?? "—")
+                .accessibilityLabel(value ?? "Unavailable")
                 .font(.system(.body, design: .rounded, weight: .semibold))
                 .monospacedDigit()
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(11)
-        .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .padding(8)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.primary.opacity(0.06), lineWidth: 1)
@@ -428,7 +465,7 @@ private struct ProcessingHero: View {
     @EnvironmentObject private var model: ClearToneAppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(model.isProcessing ? "Your voice is being cleaned" : "Ready when you are")
                     .font(.title2.bold())
@@ -439,30 +476,30 @@ private struct ProcessingHero: View {
                 )
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-
-                Button {
-                    model.toggleProcessing()
-                } label: {
-                    Label(
-                        model.processingActionTitle,
-                        systemImage: model.processingActionIcon
-                    )
-                    .font(.headline)
-                    .frame(minWidth: 150)
-                    .padding(.vertical, 4)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .tint(model.isProcessing ? Color.red.opacity(0.82) : ClearToneStyle.accent)
-                .disabled(model.isProcessingTransitioning)
-                .keyboardShortcut(.space, modifiers: [])
-                .accessibilityHint(
-                    model.isProcessingTransitioning
-                        ? "Wait for the microphone engine to finish changing state"
-                        : (model.isProcessing ? "Stops microphone processing" : "Starts microphone processing")
-                )
             }
 
+            Spacer()
+            Button {
+                model.toggleProcessing()
+            } label: {
+                Label(
+                    model.processingActionTitle,
+                    systemImage: model.processingActionIcon
+                )
+                .font(.headline)
+                .frame(minWidth: 150)
+                .padding(.vertical, 4)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .tint(model.isProcessing ? Color.red.opacity(0.82) : ClearToneStyle.accent)
+            .disabled(model.isProcessingTransitioning)
+            .keyboardShortcut(.space, modifiers: [])
+            .accessibilityHint(
+                model.isProcessingTransitioning
+                    ? "Wait for the microphone engine to finish changing state"
+                    : (model.isProcessing ? "Stops microphone processing" : "Starts microphone processing")
+            )
         }
     }
 }
@@ -478,19 +515,15 @@ struct DashboardView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     dashboardHeader
 
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 18), GridItem(.flexible())],
-                        alignment: .leading,
-                        spacing: 18
+                    GlassCard(
+                        "Voice Engine",
+                        subtitle: "Local, private, and optimized for real-time speech",
+                        systemImage: "waveform"
                     ) {
-                        GlassCard(
-                            "Voice Engine",
-                            subtitle: "Local, private, and optimized for real-time speech",
-                            systemImage: "waveform"
-                        ) {
-                            ProcessingHero()
-                        }
+                        ProcessingHero()
+                    }
 
+                    HStack(alignment: .top, spacing: 18) {
                         GlassCard(
                             "Audio Routing",
                             subtitle: "Input, processing, and output in one place",
@@ -505,15 +538,6 @@ struct DashboardView: View {
                             systemImage: "slider.horizontal.3"
                         ) {
                             ControlPanel(compact: false)
-                        }
-                        .frame(maxWidth: .infinity)
-
-                        GlassCard(
-                            "System Health",
-                            subtitle: "Small, low-frequency diagnostics",
-                            systemImage: "gauge.with.dots.needle.33percent"
-                        ) {
-                            MetricsView(compact: false)
                         }
                         .frame(maxWidth: .infinity)
                     }
@@ -550,6 +574,7 @@ struct DashboardView: View {
             }
 
             Spacer()
+            MetricsButton()
             StatusPill(phase: model.snapshot.phase)
         }
         .padding(.horizontal, 4)
@@ -619,11 +644,12 @@ struct MenuBarView: View {
                     ErrorBanner(message: error)
                 }
 
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("LIVE METRICS & PERFORMANCE")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                DisclosureGroup {
                     MetricsView(compact: true)
+                        .padding(.top, 6)
+                } label: {
+                    Label("Live Metrics", systemImage: "chart.bar.fill")
+                        .font(.subheadline.weight(.medium))
                 }
 
                 Divider().opacity(0.6)

@@ -49,6 +49,10 @@ struct EngineSnapshot: Sendable {
     var lastError: String?
     var metrics: EngineMetrics
     var virtualMicrophone: VirtualMicrophoneState
+
+    var liveAudioMetrics: EngineMetrics? {
+        phase == .processing && metrics.framesProcessed > 0 ? metrics : nil
+    }
 }
 
 // MARK: - State Publisher

@@ -116,8 +116,13 @@ the device. Model, sample rate, finishing profiles and processing strength remai
 the same across supported Macs.
 
 The processing queue has a bounded buffer pool and reuses sample storage. RNNoise
-state is allocated on Start and released after a short idle delay. UI audio metrics
-update once per second and process CPU/memory metrics every ten seconds.
+state is allocated on Start and released after a short idle delay.
+
+Click **Live Metrics** in the dashboard to open the popover. Press Escape or
+click the close button to dismiss it. In the menu-bar popup, expand or collapse
+**Live Metrics** with the disclosure arrow. Audio readings show a dash until
+processing produces samples, then update once per second. ClearTone CPU and
+memory usage update every ten seconds.
 See [performance measurements and validation limits](docs/PERFORMANCE.md).
 
 If startup is waiting for microphone access or reconnecting, use **Cancel Starting**

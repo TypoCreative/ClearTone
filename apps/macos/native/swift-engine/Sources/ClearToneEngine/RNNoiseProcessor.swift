@@ -126,6 +126,7 @@ final class RNNoiseProcessor: @unchecked Sendable {
         publisher.snapshot.metrics.inputRms = 0
         publisher.snapshot.metrics.outputRms = 0
         publisher.snapshot.metrics.noiseReductionPercent = 0
+        publisher.snapshot.metrics.estimatedLatencyMs = 0
         publisher.snapshot.metrics.outputQueueFrames = 0
         virtualOutput.stop()
 

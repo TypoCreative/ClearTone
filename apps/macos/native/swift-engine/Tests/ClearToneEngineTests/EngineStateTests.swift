@@ -11,16 +11,30 @@ final class EngineStateTests: XCTestCase {
         XCTAssertNil(AudioDeviceManager.availableInput(preferred: "removed-usb", inputs: []))
     }
 
+    func testLiveAudioMetricsRequireCurrentSessionSamples() {
+        var snapshot = EngineStatePublisher().snapshot
+        snapshot.phase = .processing
+        XCTAssertNil(snapshot.liveAudioMetrics)
+        snapshot.metrics.framesProcessed = 480
+        XCTAssertEqual(snapshot.liveAudioMetrics?.inputRms, 0, "Measured silence is a valid reading")
+        for phase in [EnginePhase.booting, .idle, .starting, .stopping, .error] {
+            snapshot.phase = phase
+            XCTAssertNil(snapshot.liveAudioMetrics)
+        }
+    }
+
     func testStoppedProcessorDoesNotPublishQueuedMetrics() {
         let publisher = EngineStatePublisher()
         let processor = RNNoiseProcessor(publisher: publisher, virtualOutput: VirtualMicrophoneOutput())
         processor.start(strength: 0.65)
         processor.feedSamples([Float](repeating: 0.1, count: 480), capturedAtNanoseconds: DispatchTime.now().uptimeNanoseconds)
+        publisher.snapshot.metrics.estimatedLatencyMs = 12
         processor.stop()
         publisher.snapshot.phase = .idle
         let drained = expectation(description: "Main queue drained")
         DispatchQueue.main.async {
             XCTAssertEqual(publisher.snapshot.metrics.inputRms, 0)
+            XCTAssertEqual(publisher.snapshot.metrics.estimatedLatencyMs, 0)
             XCTAssertEqual(publisher.snapshot.phase, .idle)
             drained.fulfill()
         }
