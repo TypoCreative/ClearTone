@@ -4,7 +4,7 @@ ClearTone is a lightweight, local microphone-enhancement app. It reduces
 background noise and improves voice clarity without Electron, cloud processing,
 accounts, or audio uploads.
 
-Current version: **0.3.2** (macOS build 6)
+Current version: **0.3.3** (macOS build 7)
 
 ## How to install
 
@@ -13,7 +13,7 @@ choose **arm64** for Apple silicon (M1/M2/M3/M4 or newer) or **x64** for Intel.
 This build is **not notarized by Apple**, so macOS may require manual approval.
 Only approve a ClearTone download you trust from this repository.
 
-1. Open `ClearTone-0.3.2-mac-<arch>.dmg`.
+1. Open `ClearTone-0.3.3-mac-<arch>.dmg`.
 2. Drag **ClearTone.app** to **Applications**.
 3. Eject the DMG, then open **ClearTone** from Applications.
 4. If macOS blocks it, use either method below.
@@ -53,8 +53,8 @@ If you cannot open the DMG at all, remove quarantine from that exact download
 first, then open it. Example for Apple silicon in the default Downloads folder:
 
 ```bash
-xattr -d com.apple.quarantine "$HOME/Downloads/ClearTone-0.3.2-mac-arm64.dmg"
-open "$HOME/Downloads/ClearTone-0.3.2-mac-arm64.dmg"
+xattr -d com.apple.quarantine "$HOME/Downloads/ClearTone-0.3.3-mac-arm64.dmg"
+open "$HOME/Downloads/ClearTone-0.3.3-mac-arm64.dmg"
 ```
 
 Use `mac-x64.dmg` for Intel and adjust the path if your download is elsewhere.
@@ -217,7 +217,7 @@ installed Keychain identity selected by `CLEARTONE_APP_SIGN_IDENTITY`. Set
 `CSC_KEY_PASSWORD`), or enter the P12 password at the hidden prompt.
 
 Apple Development signing is supported for the current manual-install builds.
-Output: `dist/ClearTone-0.3.2-mac-<arch>.dmg`, containing ClearTone.app, an
+Output: `dist/ClearTone-0.3.3-mac-<arch>.dmg`, containing ClearTone.app, an
 Applications shortcut and `HOW_TO_INSTALL.md`. There is no top-level PKG or
 automatic quarantine cleanup. The virtual microphone driver retains its bundled
 PKG, installed from the app's **Install Driver** action.
