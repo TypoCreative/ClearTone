@@ -69,6 +69,11 @@ Privacy & Security, or use Option B on the installed app and retry Install Drive
 Restart or log out if ClearTone asks, then select **ClearTone Virtual Microphone**
 in your meeting or recording app.
 
+**Stop Processing** turns off virtual output. If ClearTone changed the macOS
+default input, it restores the previous physical microphone or another available
+input if that microphone disconnected. ClearTone preserves a newer choice made
+in macOS. Automatic capture restarts keep virtual routing enabled.
+
 ## Supported Mac laptops
 
 ClearTone requires **macOS 13 Ventura or newer** and the matching native build.

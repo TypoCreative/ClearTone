@@ -69,29 +69,42 @@ final class AudioEngineController: @unchecked Sendable {
         }
     }
 
-    func stopProcessing() {
+    func stopProcessing(forRestart: Bool = false) {
         captureGeneration += 1
         publisher.transition(to: .stopping, message: "Stopping native engine")
 
         stopAudioCapture()
+        let routeError = forRestart ? nil : releaseVirtualRoute()
         noiseProcessor.stop()
-
         deviceManager.refreshAudioEnvironment()
         publisher.transition(
             to: .idle,
-            message: publisher.idleStatusMessage(currentInputName: deviceManager.currentInputName())
+            message: publisher.idleStatusMessage(currentInputName: deviceManager.currentInputName()),
+            error: routeError
         )
     }
 
     func fail(message: String) {
         captureGeneration += 1
         stopAudioCapture()
+        let routeError = releaseVirtualRoute()
+        noiseProcessor.stop()
+        let details = [message, routeError].compactMap { $0 }.joined(separator: " ")
+        publisher.transition(to: .error, message: "Native engine needs attention", error: details)
+    }
+
+    private func releaseVirtualRoute() -> String? {
+        // Even if macOS refuses the switch, stop output and clear the enabled
+        // indicator. Never leave capture running to work around a route error.
         if publisher.snapshot.virtualMicrophone.enabled {
-            try? deviceManager.setVirtualMicrophoneAsSystemDefault(enabled: false)
             try? noiseProcessor.setVirtualMicrophone(enabled: false)
         }
-        noiseProcessor.stop()
-        publisher.transition(to: .error, message: "Native engine needs attention", error: message)
+        do {
+            try deviceManager.restorePhysicalInput()
+            return nil
+        } catch {
+            return "Check the macOS input device. " + error.localizedDescription
+        }
     }
 
     func setVirtualMicrophone(enabled: Bool) throws {
@@ -107,13 +120,13 @@ final class AudioEngineController: @unchecked Sendable {
             }
             do {
                 try noiseProcessor.setVirtualMicrophone(enabled: true)
-                try deviceManager.setVirtualMicrophoneAsSystemDefault(enabled: true)
+                try deviceManager.routeToVirtualMicrophone()
             } catch {
                 try? noiseProcessor.setVirtualMicrophone(enabled: false)
                 throw error
             }
         } else {
-            try deviceManager.setVirtualMicrophoneAsSystemDefault(enabled: false)
+            try deviceManager.restorePhysicalInput()
             try noiseProcessor.setVirtualMicrophone(enabled: false)
         }
 
@@ -139,7 +152,7 @@ final class AudioEngineController: @unchecked Sendable {
     }
 
     func restartAfterDeviceChange() {
-        stopProcessing()
+        stopProcessing(forRestart: true)
         startProcessing()
     }
 
@@ -169,9 +182,12 @@ final class AudioEngineController: @unchecked Sendable {
         }
 
         // Notify RNNoise processor
+        let resumingOutput = publisher.snapshot.virtualMicrophone.enabled
         noiseProcessor.start(strength: publisher.snapshot.strength)
         if publisher.snapshot.phase == .error {
-            stopAudioCapture()
+            fail(message: publisher.snapshot.lastError ?? "Noise reduction is unavailable.")
+        } else if resumingOutput && !publisher.snapshot.virtualMicrophone.enabled {
+            fail(message: publisher.snapshot.virtualMicrophone.statusMessage)
         }
     }
 

@@ -12,6 +12,8 @@ final class AudioDeviceManager: @unchecked Sendable {
 
     private var audioListenersInstalled = false
     private var previousPhysicalDefaultInputUID: String?
+    private var routedVirtualUID: String?
+    private let hardware: InputHardware
 
     private let publisher: EngineStatePublisher
     var onProcessingDeviceChange: (() -> Void)?
@@ -20,7 +22,8 @@ final class AudioDeviceManager: @unchecked Sendable {
         self?.handleAudioEnvironmentChange()
     }
 
-    init(publisher: EngineStatePublisher) {
+    init(publisher: EngineStatePublisher, hardware: InputHardware = InputHardware()) {
+        self.hardware = hardware
         self.publisher = publisher
     }
 
@@ -31,8 +34,8 @@ final class AudioDeviceManager: @unchecked Sendable {
     }
 
     func refreshAudioEnvironment() {
-        let rawDefaultInputId = CoreAudioDevices.defaultInputUID()
-        let virtualUID = CoreAudioDevices.virtualMicrophone()?.uid
+        let rawDefaultInputId = hardware.defaultUID()
+        let virtualUID = hardware.virtualUID()
         func isVirtual(_ uid: String?) -> Bool {
             guard let uid else { return false }
             return uid == VirtualMicrophoneOutput.deviceUID || uid == virtualUID
@@ -45,22 +48,8 @@ final class AudioDeviceManager: @unchecked Sendable {
         }
         publisher.snapshot.systemInputId = defaultInputId
 
-        let discoverySession = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInMicrophone, .externalUnknown],
-            mediaType: .audio,
-            position: .unspecified
-        )
-
-        publisher.snapshot.inputs = discoverySession.devices
-            .filter { !isVirtual($0.uniqueID) && $0.localizedName != VirtualMicrophoneOutput.deviceName }
-            .map { device in
-                AudioInputDevice(
-                    id: device.uniqueID,
-                    name: device.localizedName,
-                    manufacturer: "macOS",
-                    isDefault: device.uniqueID == defaultInputId
-                )
-            }
+        publisher.snapshot.inputs = hardware.inputs(defaultInputId)
+            .filter { !isVirtual($0.id) && $0.name != VirtualMicrophoneOutput.deviceName }
 
         if !publisher.snapshot.followSystemInput,
            publisher.snapshot.inputs.contains(where: { $0.id == publisher.snapshot.selectedInputId }) {
@@ -74,50 +63,37 @@ final class AudioDeviceManager: @unchecked Sendable {
         inputs.first(where: { $0.id == preferred })?.id ?? inputs.first?.id
     }
 
-    func setVirtualMicrophoneAsSystemDefault(enabled: Bool) throws {
-        let targetUID: String
-        if enabled {
-            if let current = CoreAudioDevices.defaultInputUID(), !isVirtualMicrophoneUID(current) {
-                previousPhysicalDefaultInputUID = current
-            }
-            guard let virtualUID = CoreAudioDevices.virtualMicrophone()?.uid else {
-                throw AudioDeviceError.virtualMicrophoneUnavailable
-            }
-            targetUID = virtualUID
-        } else {
-            guard let physicalUID = Self.availableInput(
-                preferred: previousPhysicalDefaultInputUID ?? publisher.snapshot.selectedInputId,
-                inputs: publisher.snapshot.inputs
-            ) else {
-                throw AudioDeviceError.physicalInputUnavailable
-            }
-            targetUID = physicalUID
+    func routeToVirtualMicrophone() throws {
+        guard let virtualUID = hardware.virtualUID() else {
+            throw AudioDeviceError.virtualMicrophoneUnavailable
         }
-
-        guard let targetDeviceID = CoreAudioDevices.deviceID(forUID: targetUID) else {
-            throw enabled
-                ? AudioDeviceError.virtualMicrophoneUnavailable
-                : AudioDeviceError.physicalInputUnavailable
-        }
-
-        var address = CoreAudioDevices.address(kAudioHardwarePropertyDefaultInputDevice)
-        var mutableDeviceID = targetDeviceID
-        let status = AudioObjectSetPropertyData(
-            systemObjectID,
-            &address,
-            0,
-            nil,
-            UInt32(MemoryLayout<AudioDeviceID>.size),
-            &mutableDeviceID
-        )
-        guard status == noErr else {
-            throw AudioDeviceError.cannotSetSystemInput(status)
-        }
+        let current = hardware.defaultUID()
+        guard current != virtualUID else { return }
+        try hardware.setDefault(virtualUID)
+        previousPhysicalDefaultInputUID = current
+        routedVirtualUID = virtualUID
     }
 
-    private func isVirtualMicrophoneUID(_ uid: String?) -> Bool {
-        guard let uid else { return false }
-        return uid == VirtualMicrophoneOutput.deviceUID || uid == CoreAudioDevices.virtualMicrophone()?.uid
+    func restorePhysicalInput() throws {
+        guard let routedVirtualUID else { return }
+        // Re-enumerate before restoring. A device can disappear or the user can
+        // switch defaults before Core Audio delivers its change notification.
+        refreshAudioEnvironment()
+        guard let current = hardware.defaultUID() else {
+            throw AudioDeviceError.physicalInputUnavailable
+        }
+        guard current == routedVirtualUID else {
+            self.routedVirtualUID = nil
+            return
+        }
+        guard let target = Self.availableInput(
+            preferred: previousPhysicalDefaultInputUID ?? publisher.snapshot.selectedInputId,
+            inputs: publisher.snapshot.inputs
+        ) else {
+            throw AudioDeviceError.physicalInputUnavailable
+        }
+        try hardware.setDefault(target)
+        self.routedVirtualUID = nil
     }
 
     private func handleAudioEnvironmentChange() {
@@ -157,9 +133,36 @@ final class AudioDeviceManager: @unchecked Sendable {
     }
 }
 
+/// Core Audio access is isolated so routing tests never change the host's input.
+struct InputHardware {
+    var defaultUID: () -> String? = CoreAudioDevices.defaultInputUID
+    var virtualUID: () -> String? = { CoreAudioDevices.virtualMicrophone()?.uid }
+    var inputs: (String?) -> [AudioInputDevice] = { defaultUID in
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInMicrophone, .externalUnknown],
+            mediaType: .audio,
+            position: .unspecified
+        ).devices.map {
+            AudioInputDevice(id: $0.uniqueID, name: $0.localizedName, manufacturer: "macOS", isDefault: $0.uniqueID == defaultUID)
+        }
+    }
+    var setDefault: (String) throws -> Void = { uid in
+        guard var deviceID = CoreAudioDevices.deviceID(forUID: uid) else {
+            throw AudioDeviceError.inputDisconnected
+        }
+        var address = CoreAudioDevices.address(kAudioHardwarePropertyDefaultInputDevice)
+        let status = AudioObjectSetPropertyData(
+            CoreAudioDevices.systemObject, &address, 0, nil,
+            UInt32(MemoryLayout<AudioDeviceID>.size), &deviceID
+        )
+        guard status == noErr else { throw AudioDeviceError.cannotSetSystemInput(status) }
+    }
+}
+
 enum AudioDeviceError: LocalizedError {
     case virtualMicrophoneUnavailable
     case physicalInputUnavailable
+    case inputDisconnected
     case cannotSetSystemInput(OSStatus)
 
     var errorDescription: String? {
@@ -168,6 +171,8 @@ enum AudioDeviceError: LocalizedError {
             return "ClearTone Virtual Microphone driver is not installed."
         case .physicalInputUnavailable:
             return "No physical microphone is available to restore."
+        case .inputDisconnected:
+            return "The microphone disconnected before macOS could switch inputs."
         case .cannotSetSystemInput(let status):
             return "Could not change the system microphone (Core Audio error \(status))."
         }

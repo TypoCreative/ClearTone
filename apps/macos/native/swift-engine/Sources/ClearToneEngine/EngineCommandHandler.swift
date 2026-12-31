@@ -77,7 +77,7 @@ final class EngineCommandHandler {
 
     private func updateInputSelection(_ update: () -> Void) {
         let shouldRestart = publisher.snapshot.phase == .processing
-        if shouldRestart { controller.stopProcessing() }
+        if shouldRestart { controller.stopProcessing(forRestart: true) }
         update()
         publisher.snapshot.lastError = nil
         publisher.snapshot.statusMessage = publisher.idleStatusMessage(currentInputName: deviceManager.currentInputName())

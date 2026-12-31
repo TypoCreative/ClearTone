@@ -44,9 +44,6 @@ final class EngineRuntime {
         guard !isShuttingDown else { return }
         isShuttingDown = true
         engineController.stopProcessing()
-        if publisher.snapshot.virtualMicrophone.enabled {
-            try? deviceManager.setVirtualMicrophoneAsSystemDefault(enabled: false)
-        }
         deviceManager.uninstallAudioListeners()
     }
 }
