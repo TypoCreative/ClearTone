@@ -17,17 +17,18 @@ chat. The checklists in `docs/plan/` provide historical context.
 
 ## Commits and issue updates
 
-- Verify the change and commit completed work in focused commits. Include only
-  relevant paths, preserving unrelated staged changes. Reference the issue
-  number in each commit. Use `Refs #N` for partial work and `Fixes #N` for a
-  complete fix that should close the issue on the default branch.
+- Verify and commit each issue's fix separately as it is finished. Include only
+  relevant paths, preserving unrelated staged changes. Use `Refs #N` for partial
+  work and `Fixes #N` for a complete fix.
 - After each commit, update every linked GitHub issue with the commit SHA,
   what changed, checks run, and any remaining work. Identify local-only commits
   clearly. Do not push or publish a release without authorization.
-- When finishing, post the outcome and any limits or blockers. Combine this
-  with the final commit update when possible. Leave incomplete or local-only
-  fixes open. Once verified on the default branch, confirm closure or close as
-  completed. Verify the issue state and include issue links in the handoff.
+- Once the work is verified and committed, post the outcome and any testing
+  limits, then close the GitHub issue as completed immediately, even when the
+  commit is local. Do not wait for a push or merge. Combine the outcome with
+  the final commit update when possible. Keep incomplete or blocked issues
+  open and document what remains. Verify the issue state on GitHub and link
+  the issue in the handoff.
 - If GitHub is unavailable, report which checks or updates are pending and
   reconcile them when access returns. Do not claim an update succeeded without
   checking it.
