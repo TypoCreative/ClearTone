@@ -1,4 +1,8 @@
-# Tasks
+# Historical task checklist
+
+Use [ClearTone GitHub Issues](https://github.com/TypoCreative/ClearTone/issues)
+for active work and status updates. See the [project workflow](../../AGENTS.md)
+before starting a fix.
 
 ## Complete
 
