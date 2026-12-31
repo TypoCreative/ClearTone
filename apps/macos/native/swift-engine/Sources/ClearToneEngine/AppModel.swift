@@ -1,6 +1,40 @@
 import AppKit
 import SwiftUI
 
+struct VirtualMicrophonePreference {
+    private let defaults: UserDefaults
+    // The legacy key also recorded failed requests. It cannot prove that the
+    // user ever successfully enabled capture and routing.
+    private let key = "virtualMicrophoneActivationConfirmed"
+    private var awaitingActivation = false
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    var shouldRestore: Bool { defaults.bool(forKey: key) }
+
+    mutating func request(_ enabled: Bool) {
+        // A launch restore must prove it succeeded again, even after retries.
+        defaults.set(false, forKey: key)
+        awaitingActivation = enabled
+    }
+
+    mutating func observe(_ snapshot: EngineSnapshot) {
+        guard awaitingActivation else { return }
+        let output = snapshot.virtualMicrophone
+        guard output.enabled, output.available, snapshot.lastError == nil else {
+            awaitingActivation = false
+            return
+        }
+        if snapshot.phase == .starting { return }
+        awaitingActivation = false
+        if snapshot.phase == .processing {
+            defaults.set(true, forKey: key)
+        }
+    }
+}
+
 @MainActor
 final class ClearToneAppModel: ObservableObject {
     @Published private(set) var snapshot: EngineSnapshot
@@ -9,6 +43,7 @@ final class ClearToneAppModel: ObservableObject {
     @Published private(set) var trayOnlyMode: Bool
 
     let runtime: EngineRuntime
+    private var virtualMicrophonePreference = VirtualMicrophonePreference()
     private var metricsTimer: Timer?
     private let sampler = NativePerformanceSampler()
 
@@ -35,13 +70,14 @@ final class ClearToneAppModel: ObservableObject {
         self.runtime = runtime
         snapshot = runtime.publisher.snapshot
         trayOnlyMode = UserDefaults.standard.bool(forKey: "trayOnlyMode")
-        runtime.publisher.onSnapshot = { [weak self] snapshot in
+        runtime.publisher.onSnapshot = { [weak self] _ in
             DispatchQueue.main.async {
-                self?.snapshot = snapshot
+                // An older queued event may predate a cancellation or a new attempt.
+                self?.syncSnapshot()
             }
         }
-        restoreSettings()
         send(.refreshDevices)
+        restoreSettings()
         ClearToneAppDelegate.terminationHandler = { [weak runtime] in
             runtime?.prepareForTermination()
         }
@@ -54,6 +90,7 @@ final class ClearToneAppModel: ObservableObject {
     func toggleProcessing() {
         guard !isProcessingTransitioning else { return }
         actionError = nil
+        if isProcessing { virtualMicrophonePreference.request(false) }
         send(isProcessing ? .stopProcessing : .startProcessing)
     }
 
@@ -78,12 +115,9 @@ final class ClearToneAppModel: ObservableObject {
     }
 
     func setVirtualMicrophone(_ enabled: Bool) {
-        guard snapshot.virtualMicrophone.available || !enabled else {
-            actionError = "ClearTone Virtual Microphone driver is not installed."
-            return
-        }
+        actionError = nil
+        virtualMicrophonePreference.request(enabled)
         send(.setVirtualMicrophone(enabled))
-        UserDefaults.standard.set(enabled, forKey: "virtualMicrophoneEnabled")
     }
 
     func installDriver() {
@@ -133,13 +167,18 @@ final class ClearToneAppModel: ObservableObject {
         } else {
             send(.followSystemInput)
         }
-        if defaults.bool(forKey: "virtualMicrophoneEnabled") {
-            send(.setVirtualMicrophone(true))
+        if virtualMicrophonePreference.shouldRestore {
+            setVirtualMicrophone(true)
         }
     }
 
     private func samplePerformance() {
         performance = sampler.sample()
+    }
+
+    private func syncSnapshot() {
+        snapshot = runtime.publisher.snapshot
+        virtualMicrophonePreference.observe(snapshot)
     }
 
     private func send(_ command: EngineCommand) {
@@ -149,7 +188,7 @@ final class ClearToneAppModel: ObservableObject {
             runtime.publisher.snapshot.lastError = error.localizedDescription
             runtime.publisher.emitSnapshot()
         }
-        snapshot = runtime.publisher.snapshot
+        syncSnapshot()
         if let error = snapshot.lastError { actionError = error }
     }
 }

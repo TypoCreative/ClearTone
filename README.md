@@ -74,6 +74,11 @@ default input, it restores the previous physical microphone or another available
 input if that microphone disconnected. ClearTone preserves a newer choice made
 in macOS. Automatic capture restarts keep virtual routing enabled.
 
+After upgrading from a build that saved failed activation requests, enable
+**Virtual Microphone** once again. ClearTone remembers the setting only after
+routing and processing both start successfully. Stopping or canceling clears
+the setting. Quitting while active preserves it for the next launch.
+
 ## Supported Mac laptops
 
 ClearTone requires **macOS 13 Ventura or newer** and the matching native build.

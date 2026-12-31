@@ -111,6 +111,9 @@ final class AudioEngineController: @unchecked Sendable {
         noiseProcessor.refreshVirtualMicrophoneState()
 
         if enabled {
+            guard publisher.snapshot.virtualMicrophone.available else {
+                throw VirtualMicrophoneError.deviceUnavailable
+            }
             publisher.refreshPermission()
             guard publisher.snapshot.permission == "granted" else {
                 throw VirtualMicrophoneError.microphonePermissionRequired
