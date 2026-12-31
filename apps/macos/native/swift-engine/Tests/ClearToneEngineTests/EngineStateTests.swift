@@ -4,6 +4,9 @@ import CRNNoise
 @testable import ClearToneEngine
 
 final class EngineStateTests: XCTestCase {
+    // The first reading needs two frames of model delay and one aligned frame.
+    private let samplesForFirstReading = (RNNoiseMixer.delayFrames + 1) * RNNoiseMixer.frameSize
+
     func testDisconnectedPreferredInputFallsBackToAvailableMicrophone() {
         let inputs = [AudioInputDevice(id: "built-in", name: "Mac microphone", manufacturer: "Apple", isDefault: false)]
         XCTAssertEqual(AudioDeviceManager.availableInput(preferred: "removed-usb", inputs: inputs), "built-in")
@@ -27,7 +30,7 @@ final class EngineStateTests: XCTestCase {
         let publisher = EngineStatePublisher()
         let processor = RNNoiseProcessor(publisher: publisher, virtualOutput: VirtualMicrophoneOutput())
         processor.start(strength: 0.65)
-        processor.feedSamples([Float](repeating: 0.1, count: 480), capturedAtNanoseconds: DispatchTime.now().uptimeNanoseconds)
+        processor.feedSamples([Float](repeating: 0.1, count: samplesForFirstReading), capturedAtNanoseconds: DispatchTime.now().uptimeNanoseconds)
         publisher.snapshot.metrics.estimatedLatencyMs = 12
         processor.stop()
         publisher.snapshot.phase = .idle
@@ -45,7 +48,7 @@ final class EngineStateTests: XCTestCase {
         let publisher = EngineStatePublisher()
         let processor = RNNoiseProcessor(publisher: publisher, virtualOutput: VirtualMicrophoneOutput())
         processor.start(strength: 0.65)
-        var samples = [Float](repeating: 0.1, count: 480)
+        var samples = [Float](repeating: 0.1, count: samplesForFirstReading)
         samples[0] = .nan
         samples[1] = .infinity
         samples[2] = -.infinity
@@ -115,9 +118,11 @@ final class EngineStateTests: XCTestCase {
         let processor = RNNoiseProcessor(publisher: publisher, virtualOutput: output)
         processor.start(strength: 0.65)
 
-        let samples = (0..<480).map { index in
+        let samples = (0..<samplesForFirstReading).map { index in
             Float(sin(2 * Double.pi * 440 * Double(index) / 48_000) * 0.1)
         }
+        let firstFrame = samples.prefix(RNNoiseMixer.frameSize)
+        let expectedRMS = sqrt(firstFrame.reduce(0.0) { $0 + Double($1 * $1) } / Double(firstFrame.count))
         processor.feedSamples(
             samples,
             capturedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
@@ -125,9 +130,10 @@ final class EngineStateTests: XCTestCase {
 
         let processed = expectation(description: "RNNoise metrics emitted")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-            XCTAssertGreaterThanOrEqual(publisher.snapshot.metrics.framesProcessed, 480)
+            XCTAssertEqual(publisher.snapshot.metrics.framesProcessed, samples.count)
             XCTAssertTrue(publisher.snapshot.metrics.estimatedLatencyMs.isFinite)
-            XCTAssertGreaterThanOrEqual(publisher.snapshot.metrics.estimatedLatencyMs, 0)
+            XCTAssertEqual(publisher.snapshot.metrics.inputRms, expectedRMS, accuracy: 0.000001)
+            XCTAssertGreaterThanOrEqual(publisher.snapshot.metrics.estimatedLatencyMs, 20)
             processed.fulfill()
         }
         wait(for: [processed], timeout: 1)
@@ -140,16 +146,16 @@ final class EngineStateTests: XCTestCase {
         let processor = RNNoiseProcessor(publisher: publisher, virtualOutput: output)
         processor.start(strength: 0.65)
 
-        let samples = [Float](repeating: 0.05, count: 480)
+        let samples = [Float](repeating: 0.05, count: samplesForFirstReading)
         processor.feedSamples(
             samples,
-            capturedAtNanoseconds: DispatchTime.now().uptimeNanoseconds + 50_000_000
+            capturedAtNanoseconds: DispatchTime.now().uptimeNanoseconds + 1_000_000_000
         )
 
         let processed = expectation(description: "Future timestamp is clamped")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
             XCTAssertGreaterThanOrEqual(publisher.snapshot.metrics.framesProcessed, 480)
-            XCTAssertEqual(publisher.snapshot.metrics.estimatedLatencyMs, 0)
+            XCTAssertEqual(publisher.snapshot.metrics.estimatedLatencyMs, 20)
             processed.fulfill()
         }
         wait(for: [processed], timeout: 1)

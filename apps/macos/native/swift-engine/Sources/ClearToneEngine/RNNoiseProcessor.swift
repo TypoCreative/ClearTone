@@ -19,6 +19,61 @@ private final class AudioWorkBuffer: @unchecked Sendable {
     }
 }
 
+/// The vendored model delays audio by two 480-sample frames. Keep the dry
+/// signal on that timeline at every strength, including 0% and 100%.
+struct RNNoiseMixer {
+    static let delayFrames = 2
+    static let frameSize = Int(rnnoise_get_frame_size())
+    private static let frameDurationMs = Double(frameSize) * 1_000 / 48_000
+
+    private var dry = [Float](repeating: 0, count: delayFrames * frameSize)
+    private var offset = 0
+    private(set) var isPrimed = false
+
+    mutating func reset() {
+        for index in dry.indices { dry[index] = 0 }
+        offset = 0
+        isPrimed = false
+    }
+
+    /// Both inputs use RNNoise's 16-bit PCM scale. Return normalized samples
+    /// in the output buffer and measure reduction before voice finishing.
+    mutating func mix(
+        currentPCM: [Float], output: inout [Float], strength: Float, measure: Bool
+    ) -> (inputRMS: Double, reduction: Double)? {
+        let measureFrame = measure && isPrimed
+        var inputPower = 0.0
+        var mixedPower = 0.0
+        for index in 0..<Self.frameSize {
+            let aligned = dry[offset + index]
+            dry[offset + index] = currentPCM[index] / 32_768
+            let wet = max(-1, min(1, output[index] / 32_768))
+            let mixed = isPrimed ? aligned * (1 - strength) + wet * strength : 0
+            output[index] = mixed
+            if measureFrame {
+                inputPower += Double(aligned * aligned)
+                mixedPower += Double(mixed * mixed)
+            }
+        }
+        offset += Self.frameSize
+        if offset == dry.count {
+            offset = 0
+            isPrimed = true
+        }
+        guard measureFrame else { return nil }
+        let inputRMS = sqrt(inputPower / Double(Self.frameSize))
+        let reduction = inputPower > 0 ? max(0, (1 - sqrt(mixedPower / inputPower)) * 100) : 0
+        return (inputRMS, reduction)
+    }
+
+    static func estimatedLatencyMs(capturedAt: UInt64, processedAt: UInt64, queueDepth: Int) -> Double {
+        // The current frame's estimated timestamp may be in the future for
+        // multi-frame callbacks. Only the elapsed component can be negative.
+        let elapsed = processedAt >= capturedAt ? processedAt - capturedAt : 0
+        return Double(elapsed) / 1_000_000 + Double(delayFrames + queueDepth) * frameDurationMs
+    }
+}
+
 final class RNNoiseProcessor: @unchecked Sendable {
     private let publisher: EngineStatePublisher
     private let virtualOutput: VirtualMicrophoneOutput
@@ -39,6 +94,7 @@ final class RNNoiseProcessor: @unchecked Sendable {
     private let memoryCleanupDelay: TimeInterval = 2
     private var isActive = false
     private var virtualMicrophoneEnabled = false
+    private var mixer = RNNoiseMixer()
     private let voiceEnhancement = VoiceEnhancementProcessor()
     private var frameBuffer: [Float]
     private var modelInputBuffer: [Float]
@@ -50,7 +106,7 @@ final class RNNoiseProcessor: @unchecked Sendable {
     private let metricsEmitIntervalNanoseconds: UInt64 = 1_000_000_000
 
     init(publisher: EngineStatePublisher, virtualOutput: VirtualMicrophoneOutput) {
-        let rnnoiseFrameSize = Int(rnnoise_get_frame_size())
+        let rnnoiseFrameSize = RNNoiseMixer.frameSize
         self.publisher = publisher
         self.virtualOutput = virtualOutput
         self.frameSize = rnnoiseFrameSize // Always 480
@@ -69,10 +125,15 @@ final class RNNoiseProcessor: @unchecked Sendable {
         let configuration = publisher.snapshot
         let initialized = processingQueue.sync {
             cleanupGeneration += 1
-            if state == nil {
+            // Rapid restarts reuse the allocation but must discard the previous
+            // microphone's delayed spectrum, filter history and recurrent state.
+            if let state {
+                guard rnnoise_init(state, nil) == 0 else { return false }
+            } else {
                 state = rnnoise_create(nil)
+                guard state != nil else { return false }
             }
-            guard state != nil else { return false }
+            mixer.reset()
             self.strength = strength
             framesProcessed = 0
             accumulator.removeAll(keepingCapacity: true)
@@ -279,19 +340,15 @@ final class RNNoiseProcessor: @unchecked Sendable {
     private func processSingleFrame(_ input: [Float], capturedAtNanoseconds: UInt64) {
         guard let st = state, input.count >= frameSize else { return }
         let measurementTime = DispatchTime.now().uptimeNanoseconds
-        let shouldEmitMetrics = lastMetricsEmitNanoseconds == 0
+        let shouldEmitMetrics = mixer.isPrimed && (lastMetricsEmitNanoseconds == 0
             || (measurementTime >= lastMetricsEmitNanoseconds
-                && measurementTime - lastMetricsEmitNanoseconds >= metricsEmitIntervalNanoseconds)
+                && measurementTime - lastMetricsEmitNanoseconds >= metricsEmitIntervalNanoseconds))
 
         // RNNoise is trained for 16-bit PCM amplitude while AVAudioEngine supplies
         // normalized Float32 samples. Convert into the model domain, then back.
-        var inputSumSquares = 0.0
         for index in 0..<frameSize {
             let sample = input[index].isFinite ? max(-1, min(1, input[index])) : 0
             modelInputBuffer[index] = sample * 32_768
-            if shouldEmitMetrics {
-                inputSumSquares += Double(sample * sample)
-            }
         }
 
         // Run RNNoise
@@ -302,17 +359,10 @@ final class RNNoiseProcessor: @unchecked Sendable {
             baseStrength: strength,
             speechProbability: speechProbability
         )
-        let alpha = Float(currentStrength)
-        var denoisedSumSquares = 0.0
-        for index in 0..<frameSize {
-            let normalizedOutput = max(-1, min(1, outputBuffer[index] / 32_768))
-            let cleanInput = modelInputBuffer[index] / 32_768
-            let blendedOutput = cleanInput * (1 - alpha) + normalizedOutput * alpha
-            outputBuffer[index] = blendedOutput
-            if shouldEmitMetrics {
-                denoisedSumSquares += Double(blendedOutput * blendedOutput)
-            }
-        }
+        let measurement = mixer.mix(
+            currentPCM: modelInputBuffer, output: &outputBuffer,
+            strength: Float(currentStrength), measure: shouldEmitMetrics
+        )
         let enhancedRMS = voiceEnhancement.process(
             &outputBuffer,
             speechProbability: speechProbability,
@@ -337,34 +387,23 @@ final class RNNoiseProcessor: @unchecked Sendable {
                 self.publisher.snapshot.metrics.droppedFrames += 1
             }
         }
-        guard shouldEmitMetrics else { return }
+        guard let measurement else { return }
         lastMetricsEmitNanoseconds = measurementTime
 
-        let inputRMS = sqrt(inputSumSquares / Double(frameSize))
-        let denoisedRMS = sqrt(denoisedSumSquares / Double(frameSize))
-        let reduction = inputRMS > 0
-            ? max(0, min(100, (1.0 - denoisedRMS / inputRMS) * 100))
-            : 0
         let processedSamples = framesProcessed * frameSize
-        let processingEnded = DispatchTime.now().uptimeNanoseconds
-        // A converted hardware buffer can contain more than one 10 ms frame.
-        // The estimated timestamp for a later frame may briefly be ahead of
-        // `DispatchTime.now()`. Unsigned subtraction traps in that case, so
-        // clamp latency to zero until the monotonic clock catches up.
-        let elapsedNanoseconds = processingEnded >= capturedAtNanoseconds
-            ? processingEnded - capturedAtNanoseconds
-            : 0
-        let captureToProcessedMs = Double(elapsedNanoseconds) / 1_000_000
-        let queuedAudioMs = Double(queueDepth * frameSize) / 48_000 * 1_000
+        let latency = RNNoiseMixer.estimatedLatencyMs(
+            capturedAt: capturedAtNanoseconds, processedAt: DispatchTime.now().uptimeNanoseconds,
+            queueDepth: queueDepth
+        )
         let generation = cleanupGeneration
         DispatchQueue.main.async { [weak self] in
             guard let self, self.metricsGeneration == generation,
                   self.publisher.snapshot.phase == .processing else { return }
             self.publisher.snapshot.metrics.framesProcessed = processedSamples
-            self.publisher.snapshot.metrics.inputRms = inputRMS
+            self.publisher.snapshot.metrics.inputRms = measurement.inputRMS
             self.publisher.snapshot.metrics.outputRms = enhancedRMS
-            self.publisher.snapshot.metrics.noiseReductionPercent = reduction
-            self.publisher.snapshot.metrics.estimatedLatencyMs = captureToProcessedMs + queuedAudioMs
+            self.publisher.snapshot.metrics.noiseReductionPercent = measurement.reduction
+            self.publisher.snapshot.metrics.estimatedLatencyMs = latency
             self.publisher.snapshot.metrics.outputQueueFrames = queueDepth
             self.publisher.snapshot.statusMessage = EngineSnapshot.processingMessage
             self.publisher.emitSnapshot()
